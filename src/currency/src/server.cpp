@@ -7,24 +7,12 @@
 #include <demo.grpc.pb.h>
 #include <grpc/health/v1/health.grpc.pb.h>
 
-#include "opentelemetry/trace/context.h"
-#include "opentelemetry/semconv/incubating/rpc_attributes.h"
-#include "opentelemetry/trace/span_context_kv_iterable_view.h"
-#include "opentelemetry/baggage/baggage.h"
-#include "opentelemetry/nostd/string_view.h"
-#include "logger_common.h"
-#include "meter_common.h"
-#include "tracer_common.h"
-
 #include <grpcpp/grpcpp.h>
 #include <grpcpp/server.h>
 #include <grpcpp/server_builder.h>
 #include <grpcpp/server_context.h>
-#include <grpcpp/impl/codegen/string_ref.h>
 
 using namespace std;
-using namespace opentelemetry::baggage;
-using namespace opentelemetry::trace;
 
 using oteldemo::Empty;
 using oteldemo::GetSupportedCurrenciesResponse;
@@ -35,13 +23,6 @@ using grpc::Status;
 using grpc::ServerContext;
 using grpc::ServerBuilder;
 using grpc::Server;
-
-using Span            = Span;
-using SpanContext     = SpanContext;
-namespace context     = opentelemetry::context;
-namespace metrics_api = opentelemetry::metrics;
-namespace nostd       = opentelemetry::nostd;
-namespace semconv     = opentelemetry::semconv;
 
 namespace
 {
@@ -82,12 +63,6 @@ namespace
     {"ZAR", 16.0583},
   };
 
-  std::string version = std::getenv("VERSION"); 
-  std::string name{ "currency" };
-
-  nostd::unique_ptr<metrics_api::Counter<uint64_t>> currency_counter;
-  nostd::shared_ptr<opentelemetry::logs::Logger> logger;
-
 class HealthServer final : public grpc::health::v1::Health::Service
 {
   Status Check(
@@ -106,38 +81,11 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
   	const Empty* request,
   	GetSupportedCurrenciesResponse* response) override
   {
-    StartSpanOptions options;
-    options.kind = SpanKind::kServer;
-    GrpcServerCarrier carrier(context);
-
-    auto prop        = context::propagation::GlobalTextMapPropagator::GetGlobalPropagator();
-    auto current_ctx = context::RuntimeContext::GetCurrent();
-    auto new_context = prop->Extract(carrier, current_ctx);
-    options.parent   = GetSpan(new_context)->GetContext();
-
-    std::string span_name = "Currency/GetSupportedCurrencies";
-    auto span =
-        get_tracer("currency")->StartSpan(span_name,
-                                      {{semconv::rpc::kRpcSystem, "grpc"},
-                                       {semconv::rpc::kRpcService, "oteldemo.CurrencyService"},
-                                       {semconv::rpc::kRpcMethod, "GetSupportedCurrencies"},
-                                       {semconv::rpc::kRpcGrpcStatusCode, semconv::rpc::RpcGrpcStatusCodeValues::kOk}},
-                                      options);
-    auto scope = get_tracer("currency")->WithActiveSpan(span);
-
-    span->AddEvent("Processing supported currencies request");
-
     for (auto &code : currency_conversion) {
       response->add_currency_codes(code.first);
     }
 
-    span->AddEvent("Currencies fetched, response sent back");
-    span->SetStatus(StatusCode::kOk);
-
-    logger->Info(std::string(__func__) + " successful");
-
-    // Make sure to end your spans!
-    span->End();
+    cout << "GetSupportedCurrencies successful" << endl;
   	return Status::OK;
   }
 
@@ -167,27 +115,6 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
   	const CurrencyConversionRequest* request,
   	Money* response) override
   {
-    StartSpanOptions options;
-    options.kind = SpanKind::kServer;
-    GrpcServerCarrier carrier(context);
-
-    auto prop        = context::propagation::GlobalTextMapPropagator::GetGlobalPropagator();
-    auto current_ctx = context::RuntimeContext::GetCurrent();
-    auto new_context = prop->Extract(carrier, current_ctx);
-    options.parent   = GetSpan(new_context)->GetContext();
-
-    std::string span_name = "Currency/Convert";
-    auto span =
-        get_tracer("currency")->StartSpan(span_name,
-                                      {{semconv::rpc::kRpcSystem, "grpc"},
-                                       {semconv::rpc::kRpcService, "oteldemo.CurrencyService"},
-                                       {semconv::rpc::kRpcMethod, "Convert"},
-                                       {semconv::rpc::kRpcGrpcStatusCode, semconv::rpc::RpcGrpcStatusCodeValues::kOk}},
-                                      options);
-    auto scope = get_tracer("currency")->WithActiveSpan(span);
-
-    span->AddEvent("Processing currency conversion request");
-
     try {
       // Do the conversion work
       Money from = request->from();
@@ -198,41 +125,18 @@ class CurrencyService final : public oteldemo::CurrencyService::Service
       string to_code = request->to_code();
       double to_rate = currency_conversion[to_code];
 
-      double final = one_euro * to_rate;
-      getUnitsAndNanos(*response, final);
+      double final_val = one_euro * to_rate;
+      getUnitsAndNanos(*response, final_val);
       response->set_currency_code(to_code);
 
-      span->SetAttribute("app.currency.conversion.from", from_code);
-      span->SetAttribute("app.currency.conversion.to", to_code);
-
-      CurrencyCounter(to_code);
-
-      span->AddEvent("Conversion successful, response sent back");
-      span->SetStatus(StatusCode::kOk);
-
-      logger->Info(std::string(__func__) + " conversion successful");
-      
-      // End the span
-      span->End();
+      cout << "Convert conversion successful" << endl;
       return Status::OK;
 
     } catch(...) {
-      span->AddEvent("Conversion failed");
-      span->SetStatus(StatusCode::kError);
-
-      logger->Error(std::string(__func__) + " conversion failure");
-
-      span->End();
+      cerr << "Convert conversion failure" << endl;
       return Status::CANCELLED;
     }
     return Status::OK;
-  }
-
-  void CurrencyCounter(const std::string& currency_code)
-  {
-      std::map<std::string, std::string> labels = { {"currency_code", currency_code} };
-      auto labelkv = common::KeyValueIterableView<decltype(labels)>{ labels };
-      currency_counter->Add(1, labelkv);
   }
 };
 
@@ -242,9 +146,9 @@ void RunServer(uint16_t port)
 
   const char* ipv6_enabled = std::getenv("IPV6_ENABLED");
   
-  if (ipv6_enabled == "true") {
+  if (ipv6_enabled != nullptr && std::string(ipv6_enabled) == "true") {
     ip = "[::]";
-    logger->Info("Overwriting Localhost IP: " + ip);
+    cout << "Overwriting Localhost IP: " << ip << endl;
   }
 
   std::string address(ip + ":" +  std::to_string(port));
@@ -258,7 +162,7 @@ void RunServer(uint16_t port)
   builder.AddListeningPort(address, grpc::InsecureServerCredentials());
 
   std::unique_ptr<Server> server(builder.BuildAndStart());
-  logger->Info("Currency Server listening on port: " + address);
+  cout << "Currency Server listening on port: " << address << endl;
   server->Wait();
   server->Shutdown();
 }
@@ -272,12 +176,6 @@ int main(int argc, char **argv) {
   }
 
   uint16_t port = atoi(argv[1]);
-
-  initTracer();
-  initMeter();
-  initLogger();
-  currency_counter = initIntCounter("app.currency", version);
-  logger = getLogger(name);
   RunServer(port);
 
   return 0;

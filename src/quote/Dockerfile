@@ -22,7 +22,7 @@ FROM docker.io/library/php:8.4-cli-alpine3.22
 
 COPY --from=installer /usr/bin/install-php-extensions /usr/local/bin/
 
-RUN install-php-extensions opcache pcntl protobuf opentelemetry
+RUN install-php-extensions opcache protobuf
 
 WORKDIR /var/www
 
@@ -36,4 +36,4 @@ COPY ./src/quote/src/ src/
 
 EXPOSE ${QUOTE_PORT}
 
-CMD ["php", "public/index.php"]
+CMD ["php", "-S", "0.0.0.0:8080", "-t", "public", "public/index.php"]
